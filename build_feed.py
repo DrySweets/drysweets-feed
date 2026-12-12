@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""DrySweets product feeds: Google Merchant Center + Kaina24.lt.
+"""DrySweets product feeds: Google Merchant Center, Kaina24.lt, Kainos.lt.
 
 Reads the public Hostinger store API and writes:
   public/google.xml   (Google Merchant Center, RSS 2.0)
   public/kaina24.xml  (Kaina24.lt format)
+  public/kainos.xml   (Kainos.lt format, https://www.kainos.lt/xml-dokumentacija)
   public/index.html
 
 Standard library only. Exits with an error (and writes nothing) if the store
@@ -144,33 +145,61 @@ def google_xml(items):
     return "\n".join(out) + "\n"
 
 
-def kaina24_xml(items):
-    out = ['<?xml version="1.0" encoding="UTF-8"?>', "<products>"]
+def offers(items):
+    """One offer per in-stock variant: (item, variant, stable id, title, price in cents)."""
     for it in items:
         for v in it["variants"]:
             if not v["in_stock"]:
                 continue
-            price = v["sale"] or v["price"]  # what the buyer pays
             vid = it["slug"] + ("-" + re.sub(r"[^a-z0-9]+", "", v["size"].lower()) if len(it["variants"]) > 1 else "")
             title = it["title"] + (f", {v['size']}" if v["size"] else "")
-            ship = "0.00" if price / 100 >= FREE_FROM else f"{SHIP_PRICE:.2f}"
-            out += [f'<product id="{escape(vid)}">',
-                    f"<title>{cdata(title)}</title>",
-                    f"<price>{money(price)}</price>",
-                    "<condition>new</condition>",
-                    f"<manufacturer>{cdata(BRAND)}</manufacturer>",
-                    f"<image_url>{cdata(it['imgs'][0])}</image_url>"]
-            if len(it["imgs"]) > 1:
-                out.append("<additional_images>" + "".join(
-                    f"<image>{cdata(u)}</image>" for u in it["imgs"][1:11]) + "</additional_images>")
-            out += [f"<product_url>{cdata(it['link'])}</product_url>",
-                    f"<category_name>{cdata(it['cat'][1])}</category_name>",
-                    f"<category_link>{cdata(SITE + it['cat'][2])}</category_link>",
-                    f"<description>{cdata(it['desc'])}</description>",
-                    "<delivery><parcel_locker_delivery>"
-                    f"<working_days>{SHIP_DAYS}</working_days><price>{ship}</price>"
-                    "</parcel_locker_delivery></delivery>",
-                    "</product>"]
+            yield it, v, vid, title, v["sale"] or v["price"]  # price the buyer pays
+
+
+def kaina24_xml(items):
+    out = ['<?xml version="1.0" encoding="UTF-8"?>', "<products>"]
+    for it, v, vid, title, price in offers(items):
+        ship = "0.00" if price / 100 >= FREE_FROM else f"{SHIP_PRICE:.2f}"
+        out += [f'<product id="{escape(vid)}">',
+                f"<title>{cdata(title)}</title>",
+                f"<price>{money(price)}</price>",
+                "<condition>new</condition>",
+                f"<manufacturer>{cdata(BRAND)}</manufacturer>",
+                f"<image_url>{cdata(it['imgs'][0])}</image_url>"]
+        if len(it["imgs"]) > 1:
+            out.append("<additional_images>" + "".join(
+                f"<image>{cdata(u)}</image>" for u in it["imgs"][1:11]) + "</additional_images>")
+        out += [f"<product_url>{cdata(it['link'])}</product_url>",
+                f"<category_name>{cdata(it['cat'][1])}</category_name>",
+                f"<category_link>{cdata(SITE + it['cat'][2])}</category_link>",
+                f"<description>{cdata(it['desc'])}</description>",
+                "<delivery><parcel_locker_delivery>"
+                f"<working_days>{SHIP_DAYS}</working_days><price>{ship}</price>"
+                "</parcel_locker_delivery></delivery>",
+                "</product>"]
+    out.append("</products>")
+    return "\n".join(out) + "\n"
+
+
+def kainos_xml(items):
+    out = ['<?xml version="1.0" encoding="UTF-8"?>', "<products>"]
+    for it, v, vid, title, price in offers(items):
+        out += [f'<product id="{escape(vid)}">',
+                f"<id>{escape(vid)}</id>",
+                f"<title>{cdata(title)}</title>",
+                f"<item_price>{money(price)}</item_price>",
+                f"<manufacturer>{cdata(BRAND)}</manufacturer>",
+                f"<image_url>{cdata(it['imgs'][0])}</image_url>",
+                f"<product_url>{cdata(it['link'])}</product_url>",
+                f"<categories><category>{cdata('Maisto prekės/' + it['cat'][1])}</category></categories>"]
+        if len(it["imgs"]) > 1:
+            out.append("<additional_images>" + "".join(
+                f"<image>{cdata(u)}</image>" for u in it["imgs"][1:11]) + "</additional_images>")
+        if v["size"]:
+            out.append(f'<specs><spec name="Talpa">{cdata(v["size"])}</spec></specs>')
+        out += [f"<delivery_text>{cdata(SHIP_DAYS + ' d. d.')}</delivery_text>",
+                f"<short_message>{cdata(f'Nemokamas pristatymas nuo {FREE_FROM:.0f} €')}</short_message>",
+                "</product>"]
     out.append("</products>")
     return "\n".join(out) + "\n"
 
@@ -182,14 +211,16 @@ def main():
     files = {
         "google.xml": google_xml(items),
         "kaina24.xml": kaina24_xml(items),
+        "kainos.xml": kainos_xml(items),
         "index.html": ("<!doctype html><meta charset=utf-8><title>DrySweets feeds</title>"
                        f"<p>DrySweets prekių failai, atnaujinta {stamp}: "
-                       '<a href="google.xml">google.xml</a>, <a href="kaina24.xml">kaina24.xml</a></p>\n'),
+                       '<a href="google.xml">google.xml</a>, <a href="kaina24.xml">kaina24.xml</a>, <a href="kainos.xml">kainos.xml</a></p>\n'),
     }
     for name, text in files.items():
         with open(os.path.join(OUT, name), "w", encoding="utf-8") as fh:
             fh.write(text)
-    print(f"{len(items)} products, {files['kaina24.xml'].count('<product ')} kaina24 offers, {stamp}")
+    print(f"{len(items)} products, {files['kaina24.xml'].count('<product ')} kaina24 offers, "
+          f"{files['kainos.xml'].count('<product ')} kainos offers, {stamp}")
 
 
 if __name__ == "__main__":
